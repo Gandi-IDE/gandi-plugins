@@ -173,23 +173,24 @@ const lineText = {
   },
   textarea: function (Blockly) {
     const originShowEditorFunc = this.originShowEditor_;
-    Blockly.FieldTextInput.prototype.showEditor_ = function (e) {
+    Blockly.FieldTextInput.prototype.showEditor_ = function (...args) {
       const originalCreateElement = document.createElement;
-      document.createElement = function (tagName) {
-        document.createElement = originalCreateElement;
+      try {
+        // FieldNumber validates the raw input again when the widget closes.
         if (
-          tagName === "INPUT" &&
-          document.getElementsByClassName("gandi_custom-procedures_workspace_1d2uW").length == 0
+          textarea === "textarea" &&
+          !(this instanceof Blockly.FieldNumber) &&
+          !document.getElementsByClassName("gandi_custom-procedures_workspace_1d2uW").length
         ) {
-          let s = originalCreateElement.call(document, "div");
-          s.ClassName = "blocklyHtmlInputs";
-          return originalCreateElement.call(document, textarea);
-        } else {
-          return originalCreateElement.call(document, tagName);
+          document.createElement = function (tagName, ...options) {
+            document.createElement = originalCreateElement;
+            return originalCreateElement.call(this, tagName === "INPUT" ? "textarea" : tagName, ...options);
+          };
         }
-      };
-      originShowEditorFunc.call(this, e);
-      document.createElement = originalCreateElement;
+        originShowEditorFunc.apply(this, args);
+      } finally {
+        document.createElement = originalCreateElement;
+      }
 
       const event = new Event("startInputing");
       document.body.dispatchEvent(event);
@@ -199,7 +200,7 @@ const lineText = {
     Blockly.FieldTextInput.prototype.resizeEditor_ = function () {
       if (!ResizeEditorAble) {
         originalResizeEditor.call(this);
-        if (textarea == "textarea") {
+        if (Blockly.FieldTextInput.htmlInput_?.tagName === "TEXTAREA") {
           var scale = this.sourceBlock_.workspace.scale;
           var div = Blockly.WidgetDiv.DIV;
 
@@ -277,11 +278,7 @@ const lineText = {
 
     const originHtmlInputKeyDown_ = this.originHtmlInputKeyDown_;
     Blockly.FieldTextInput.prototype.onHtmlInputKeyDown_ = function (e) {
-      if (e.keyCode == 13) {
-        let es = {};
-        es.keyCode = null;
-        originHtmlInputKeyDown_.call(this, es);
-      } else {
+      if (e.keyCode !== 13 || e.target.tagName !== "TEXTAREA") {
         originHtmlInputKeyDown_.call(this, e);
       }
       const event = new Event("startInputing");
