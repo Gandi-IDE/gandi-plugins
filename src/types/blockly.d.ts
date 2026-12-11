@@ -170,6 +170,7 @@ declare namespace Blockly {
 
   export interface Workspace {
     MAX_UNDO: number;
+    RTL: boolean;
     addChangeListener<T extends (...args: unknown[]) => void>(listener: T): T;
     addDeletionListener(callback: DeletionCallbackFunc): DeletionCallbackFunc | undefined;
     addTopBlock(block: Blockly.Block): void;

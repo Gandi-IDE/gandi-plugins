@@ -277,7 +277,7 @@ export const copyBatchedElements = (selectedElements: SelectedElements) => {
       const nextBlock = getActivityEndBlockNext(block, selectedBlocks);
       const element = window.Blockly.Xml.blockToDom(block, false, nextBlock?.id, true);
       const xy = block.getRelativeToSurfaceXY();
-      element.setAttribute("originalX", String(block.RTL ? -xy.x : xy.x));
+      element.setAttribute("originalX", String(xy.x));
       element.setAttribute("originalY", String(xy.y));
       return [
         ...acc,
@@ -293,7 +293,7 @@ export const copyBatchedElements = (selectedElements: SelectedElements) => {
   const copiedFrames = selectedFrames.reduce((acc, frame) => {
     const element = window.Blockly.Xml.frameToDom(frame, true);
     const xy = frame.getBoundingFrameRect();
-    element.setAttribute("originalX", String(frame.RTL ? -xy.x : xy.x));
+    element.setAttribute("originalX", String(xy.x));
     element.setAttribute("originalY", String(xy.y));
     return [
       ...acc,
@@ -305,6 +305,26 @@ export const copyBatchedElements = (selectedElements: SelectedElements) => {
   }, []);
 
   return [copiedBlocks, copiedFrames];
+};
+
+const prepareFrameForWorkspace = (xml: Element, frame: Element, dx: number, dy: number, rtlWidth: number | null) => {
+  // The clipboard nests blocks inside the frame. Workspace XML imports the
+  // blocks first, then attaches them to the frame by their new root IDs.
+  const blockIds = Array.from(frame.children).map((block) => {
+    const id = window.Blockly.Utils.genUid();
+    const x = Number(block.getAttribute("x")) + dx;
+    block.setAttribute("id", id);
+    block.setAttribute("x", String(rtlWidth === null ? x : rtlWidth - x));
+    block.setAttribute("y", String(Number(block.getAttribute("y")) + dy));
+    xml.insertBefore(block, frame);
+    return id;
+  });
+
+  frame.setAttribute("id", window.Blockly.Utils.genUid());
+  frame.setAttribute("blocks", blockIds.join(" "));
+  const frameset = xml.ownerDocument.createElementNS(xml.namespaceURI, "custom-frameset");
+  xml.replaceChild(frameset, frame);
+  frameset.appendChild(frame);
 };
 
 export const pasteBatchedElements = (
@@ -320,55 +340,52 @@ export const pasteBatchedElements = (
     },
     workspace,
   );
-  window.Blockly.Events.setGroup(true);
   const elements: Array<{ element: Element }> = [...copiedElements[0], ...copiedElements[1]];
+  if (!elements.length) return;
   const startOriginPosition = elements.reduce(
     (pre, next) => {
       const { element } = next;
       const x = Number(element.getAttribute("originalX"));
       const y = Number(element.getAttribute("originalY"));
       return {
-        x: Math.min(pre.x || x, x),
-        y: Math.min(pre.y || y, y),
+        x: Math.min(pre.x ?? x, x),
+        y: Math.min(pre.y ?? y, y),
       };
     },
     { x: null, y: null },
   );
   const dx = mouseRelativePosition.x - startOriginPosition.x;
   const dy = mouseRelativePosition.y - startOriginPosition.y;
-  elements.forEach((bl) => {
-    const { element } = bl;
-    const x = Number(element.getAttribute("originalX"));
-    const y = Number(element.getAttribute("originalY"));
+  const rtlWidth = workspace.RTL ? workspace.getWidth() : null;
+  const group = window.Blockly.Events.getGroup();
+  if (!group) window.Blockly.Events.setGroup(true);
+  try {
+    for (const copied of elements) {
+      const element = copied.element.cloneNode(true) as Element;
+      const x = Number(element.getAttribute("originalX")) + dx;
+      const y = Number(element.getAttribute("originalY")) + dy;
+      const isFrame = element.tagName.toLowerCase() === "custom-frame";
+      element.setAttribute("x", String(isFrame || rtlWidth === null ? x : rtlWidth - x));
+      element.setAttribute("y", String(y));
 
-    element.setAttribute("x", String(x + dx));
-    element.setAttribute("y", String(y + dy));
-
-    resolveVariableSharingConflicts(element, workspace, vm);
-
-    if (element.tagName.toLowerCase() === "custom-frame") {
-      let xmlBlock = null;
-      for (let i = 0; i < element.children.length; i++) {
-        xmlBlock = element.children[i];
-        xmlBlock.setAttribute("x", String(Number(xmlBlock.getAttribute("x")) + dx));
-        xmlBlock.setAttribute("y", String(Number(xmlBlock.getAttribute("y")) + dy));
+      resolveVariableSharingConflicts(element, workspace, vm);
+      // Scratch-specific: Give shadow dom new IDs to prevent duplicating on paste
+      changeObscuredShadowIds(element);
+      const xml = `<xml xmlns="http://www.w3.org/1999/xhtml">${element.outerHTML}</xml>`;
+      const xmlDOM = window.Blockly.Xml.textToDom(xml);
+      const mutations = xmlDOM.getElementsByTagName("mutation");
+      for (let index = 0; index < mutations.length; index++) {
+        const mutation = mutations[index];
+        const blockInfo = mutation.getAttribute("blockinfo");
+        if (blockInfo) {
+          mutation.removeAttribute("blockinfo");
+          mutation.setAttribute("blockInfo", blockInfo);
+        }
       }
+      if (isFrame) prepareFrameForWorkspace(xmlDOM, xmlDOM.firstElementChild, dx, dy, rtlWidth);
+      window.Blockly.Xml.domToWorkspace(xmlDOM, workspace);
     }
-
-    // Scratch-specific: Give shadow dom new IDs to prevent duplicating on paste
-    changeObscuredShadowIds(element);
-    const xml = `<xml xmlns="http://www.w3.org/1999/xhtml">${element.outerHTML}</xml>`;
-    const xmlDOM = window.Blockly.Xml.textToDom(xml);
-    const mutations = xmlDOM.getElementsByTagName("mutation");
-    for (let index = 0; index < mutations.length; index++) {
-      const element = mutations[index];
-      const blockInfo = element.getAttribute("blockinfo");
-      if (blockInfo) {
-        element.removeAttribute("blockinfo");
-        element.setAttribute("blockInfo", blockInfo);
-      }
-    }
-    window.Blockly.Xml.domToWorkspace(xmlDOM, workspace);
-  });
-  window.Blockly.Events.setGroup(false);
+  } finally {
+    if (!group) window.Blockly.Events.setGroup(false);
+  }
 };
