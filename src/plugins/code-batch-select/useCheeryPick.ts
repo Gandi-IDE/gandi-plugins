@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { getActivityEndBlockNext } from "utils/block-helper";
+import { getActivityEndBlockNext, prepareBlockCopy } from "utils/block-helper";
 
 const useCheeryPick = ({
   enabledAltDuplicate,
@@ -43,8 +43,8 @@ const useCheeryPick = ({
               nextBlock = getActivityEndBlockNext(block, Object.values(blockly.batchSelectedElements[0]));
             }
             const xmlBlock = blockly.Xml.blockToDom(block, false, nextBlock?.id);
+            prepareBlockCopy(xmlBlock);
             newBlock = blockly.Xml.domToBlock(xmlBlock, this.startWorkspace_);
-            blockly.scratchBlocksUtils.changeObscuredShadowIds(newBlock);
             const xy = block.getRelativeToSurfaceXY();
             newBlock.moveBy(xy.x, xy.y);
           } catch (e) {
