@@ -282,7 +282,7 @@ export const copyBatchedElements = (selectedElements: SelectedElements) => {
       const nextBlock = getActivityEndBlockNext(block, selectedBlocks);
       const element = window.Blockly.Xml.blockToDom(block, false, nextBlock?.id, true);
       const xy = block.getRelativeToSurfaceXY();
-      element.setAttribute("originalX", String(block.RTL ? -xy.x : xy.x));
+      element.setAttribute("originalX", String(xy.x));
       element.setAttribute("originalY", String(xy.y));
       return [
         ...acc,
@@ -298,7 +298,7 @@ export const copyBatchedElements = (selectedElements: SelectedElements) => {
   const copiedFrames = selectedFrames.reduce((acc, frame) => {
     const element = window.Blockly.Xml.frameToDom(frame, true);
     const xy = frame.getBoundingFrameRect();
-    element.setAttribute("originalX", String(frame.RTL ? -xy.x : xy.x));
+    element.setAttribute("originalX", String(xy.x));
     element.setAttribute("originalY", String(xy.y));
     return [
       ...acc,
@@ -310,6 +310,26 @@ export const copyBatchedElements = (selectedElements: SelectedElements) => {
   }, []);
 
   return [copiedBlocks, copiedFrames];
+};
+
+const prepareFrameForWorkspace = (xml: Element, frame: Element, dx: number, dy: number, rtlWidth: number | null) => {
+  // The clipboard nests blocks inside the frame. Workspace XML imports the
+  // blocks first, then attaches them to the frame by their new root IDs.
+  const blockIds = Array.from(frame.children).map((block) => {
+    const id = window.Blockly.Utils.genUid();
+    const x = Number(block.getAttribute("x")) + dx;
+    block.setAttribute("id", id);
+    block.setAttribute("x", String(rtlWidth === null ? x : rtlWidth - x));
+    block.setAttribute("y", String(Number(block.getAttribute("y")) + dy));
+    xml.insertBefore(block, frame);
+    return id;
+  });
+
+  frame.setAttribute("id", window.Blockly.Utils.genUid());
+  frame.setAttribute("blocks", blockIds.join(" "));
+  const frameset = xml.ownerDocument.createElementNS(xml.namespaceURI, "custom-frameset");
+  xml.replaceChild(frameset, frame);
+  frameset.appendChild(frame);
 };
 
 export const pasteBatchedElements = (
@@ -326,38 +346,37 @@ export const pasteBatchedElements = (
     workspace,
   );
   const elements: Array<{ element: Element }> = [...copiedElements[0], ...copiedElements[1]];
+  if (!elements.length) return;
   const startOriginPosition = elements.reduce(
     (pre, next) => {
       const { element } = next;
       const x = Number(element.getAttribute("originalX"));
       const y = Number(element.getAttribute("originalY"));
       return {
-        x: Math.min(pre.x || x, x),
-        y: Math.min(pre.y || y, y),
+        x: Math.min(pre.x ?? x, x),
+        y: Math.min(pre.y ?? y, y),
       };
     },
     { x: null, y: null },
   );
   const dx = mouseRelativePosition.x - startOriginPosition.x;
   const dy = mouseRelativePosition.y - startOriginPosition.y;
+  const rtlWidth = workspace.RTL ? workspace.getWidth() : null;
   const group = window.Blockly.Events.getGroup();
   if (!group) window.Blockly.Events.setGroup(true);
   try {
     for (const copied of elements) {
-      // Parsing creates a per-paste copy, so neither positions nor IDs accumulate in the clipboard.
       const xml = window.Blockly.Xml.textToDom(
         `<xml xmlns="http://www.w3.org/1999/xhtml">${copied.element.outerHTML}</xml>`,
       );
       const element = xml.firstElementChild;
-      element.setAttribute("x", String(Number(copied.element.getAttribute("originalX")) + dx));
-      element.setAttribute("y", String(Number(copied.element.getAttribute("originalY")) + dy));
-      if (element.tagName.toLowerCase() === "custom-frame") {
-        for (const block of Array.from(element.children)) {
-          block.setAttribute("x", String(Number(block.getAttribute("x")) + dx));
-          block.setAttribute("y", String(Number(block.getAttribute("y")) + dy));
-        }
-      }
+      const x = Number(copied.element.getAttribute("originalX")) + dx;
+      const y = Number(copied.element.getAttribute("originalY")) + dy;
+      const isFrame = element.tagName.toLowerCase() === "custom-frame";
+      element.setAttribute("x", String(isFrame || rtlWidth === null ? x : rtlWidth - x));
+      element.setAttribute("y", String(y));
       prepareBatchedCopy(element, workspace, vm);
+      if (isFrame) prepareFrameForWorkspace(xml, element, dx, dy, rtlWidth);
       window.Blockly.Xml.domToWorkspace(xml, workspace);
     }
   } finally {
