@@ -102,13 +102,24 @@ async function openEditor(browser, { rtl = false, mobile = false } = {}) {
       else vm.blockListener(event);
     });
 
+    // Model an extension that uses a mutation-owned shadow ID as a preset key.
+    Object.assign(Blockly.Blocks.motion_xposition, {
+      domToMutation(xml) {
+        this.reviewPreset = xml.cloneNode(true);
+      },
+      mutationToDom() {
+        return this.reviewPreset?.cloneNode(true) ?? null;
+      },
+    });
     const blockX = (x) => (rtl ? workspace.getWidth() - x : x);
     const xml = `<xml>
       <block type="motion_goto" id="owner" x="${blockX(100)}" y="80">
         <value name="TO"><shadow type="motion_goto_menu" id="menu"><field name="TO">_random_</field></shadow></value>
         <next><block type="motion_ifonedgebounce" id="bounce"/></next>
       </block>
-      <block type="motion_xposition" id="second-member" x="${blockX(150)}" y="150"/>
+      <block type="motion_xposition" id="second-member" x="${blockX(150)}" y="150">
+        <mutation><value><shadow id="blue-preset"/></value></mutation>
+      </block>
       <block type="motion_yposition" id="standalone" x="${blockX(0)}" y="300"/>
       <custom-frameset>
         <custom-frame id="frame" title="Demo" color="#d0d0dd" x="87" y="36" width="245" height="190"
@@ -174,6 +185,7 @@ async function openEditor(browser, { rtl = false, mobile = false } = {}) {
                   next: block.getNextBlock()?.id ?? null,
                   menu: menu?.id ?? null,
                   option: menu?.getFieldValue("TO") ?? null,
+                  preset: block.reviewPreset?.querySelector("shadow")?.id ?? null,
                 },
               ];
             }),
@@ -185,6 +197,9 @@ async function openEditor(browser, { rtl = false, mobile = false } = {}) {
       },
       vmFrameCount() {
         return Object.keys(vm.editingTarget.frames._frames).length;
+      },
+      undo(redo) {
+        workspace.undo(redo);
       },
       async reopen() {
         await loadProject(await vm.saveProjectSb3("arraybuffer"));
@@ -233,6 +248,7 @@ function checkFrameCopy(state, id, original, offset) {
   assert.ok(owner.next && owner.next !== original.blocks.owner.next);
   assert.ok(owner.menu && owner.menu !== original.blocks.owner.menu);
   assert.equal(owner.option, "_random_");
+  assert.equal(member.preset, "blue-preset", "a frame copy must keep its members' extension preset keys");
   return owner.menu;
 }
 
@@ -268,6 +284,14 @@ async function main() {
     assert.equal(menuIds.size, 3);
 
     await page.waitForFunction(() => editor.vmFrameCount() === 4);
+    const bothPasted = await page.evaluate(() => editor.state());
+    await page.evaluate(() => editor.undo(false));
+    const undone = await page.evaluate(() => editor.state());
+    assert.deepEqual(Object.keys(undone.frames).sort(), [...Object.keys(original.frames), copies[0]].sort());
+    assert.equal(Object.keys(undone.blocks).length, 5);
+    await page.evaluate(() => editor.undo(true));
+    const redone = await page.evaluate(() => editor.state());
+    assert.deepEqual(redone, bothPasted);
     await page.evaluate((id) => editor.removeFrame(id), copies[0]);
     await page.waitForFunction(() => editor.vmFrameCount() === 3);
     const beforeReopen = await page.evaluate(() => editor.state());
@@ -278,7 +302,7 @@ async function main() {
     await page.evaluate(() => editor.reopen());
     assert.deepEqual(await page.evaluate(() => editor.state()), beforeReopen);
     assert.deepEqual(pageErrors, []);
-    console.log("Passed keyboard whole-frame copy, two pastes, and deletion followed by SB3 reopen.");
+    console.log("Passed two whole-frame pastes, extension presets, undo/redo, deletion and SB3 reopen.");
 
     for (const rtl of [false, true]) {
       const { page, pageErrors } = await openEditor(browser, { rtl, mobile: true });

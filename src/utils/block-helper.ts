@@ -13,53 +13,58 @@ type CopiedElements = [
   }>,
 ];
 
-const changeObscuredShadowIds = (element: Element) => {
-  const shadows = element.getElementsByTagName("shadow");
-  for (let index = 0; index < shadows.length; index++) {
-    shadows[index].setAttribute("id", window.Blockly.Utils.genUid());
+const blockTags = ["block", "shadow"];
+const blockChildTags = ["value", "statement", "next", "field", "mutation"];
+
+/** Prepare the blocks in one new copy before Blockly creates them and records their IDs. */
+export const prepareBlockCopy = (root: Element, prepareChild?: (child: Element) => void) => {
+  const pending = [root];
+  while (pending.length) {
+    const element = pending.pop();
+    const tag = element.tagName.toLowerCase();
+    if (tag === "field" || tag === "mutation") {
+      // The contents of a field or mutation are not block connections.
+      prepareChild?.(element);
+      continue;
+    }
+    if (tag === "shadow") {
+      element.setAttribute("id", window.Blockly.Utils.genUid());
+    }
+    const allowedChildren = blockTags.includes(tag) ? blockChildTags : blockTags;
+    for (let i = element.children.length - 1; i >= 0; i--) {
+      const child = element.children[i];
+      if (allowedChildren.includes(child.tagName.toLowerCase())) pending.push(child);
+    }
   }
 };
 
-const resolveVariableSharingConflicts = (element: Element, workspace: Blockly.Workspace, vm: VirtualMachine) => {
-  const variables: Map<string, string> = new Map();
-  const lists: Map<string, string> = new Map();
-  const existingVariables = workspace
-    .getAllVariables()
-    .map(({ name, type, isCloud, id_ }) => ({ name, type, isCloud, id: id_ }));
-
-  const handleCheckVariable = (name: string, id: string, type: string, element: Element) => {
-    const existingVariable = existingVariables.find((i) => i.type === type && i.name === name);
-    if (!existingVariable) {
-      const isCloud = name.startsWith("☁ ");
-      vm.editingTarget.createVariable(id, name, type, isCloud);
-      existingVariables.push({ name, type, isCloud, id });
-    } else if (existingVariable.id !== id) {
-      element.setAttribute("id", existingVariable.id);
-    }
-  };
-
-  function traverse(node: Element) {
-    const children: HTMLCollection = node.children;
-
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i] as Element;
-      if (child.tagName === "FIELD") {
-        const type = child.getAttribute("name");
-        const name = child.innerHTML;
-        const id = child.getAttribute("id");
-        if (type === "VARIABLE") {
-          handleCheckVariable(name, id, "", child);
-        } else if (type === "LIST") {
-          handleCheckVariable(name, id, "list", child);
-        }
+const prepareBatchedCopy = (element: Element, workspace: Blockly.Workspace, vm: VirtualMachine) => {
+  const variables = workspace.getAllVariables().map(({ name, type, id_ }) => ({ name, type, id: id_ }));
+  prepareBlockCopy(element, (child) => {
+    const tag = child.tagName.toLowerCase();
+    if (tag === "mutation") {
+      // Serializing HTML to XML can lowercase this dynamic-block attribute.
+      const blockInfo = child.getAttribute("blockinfo");
+      if (blockInfo) {
+        child.removeAttribute("blockinfo");
+        child.setAttribute("blockInfo", blockInfo);
       }
-      traverse(child);
     }
-  }
+    if (tag !== "field") return;
+    const fieldName = child.getAttribute("name");
+    if (fieldName !== "VARIABLE" && fieldName !== "LIST") return;
 
-  traverse(element);
-
-  return { variables, lists };
+    const type = fieldName === "LIST" ? "list" : "";
+    const name = child.textContent;
+    const id = child.getAttribute("id");
+    const existing = variables.find((variable) => variable.type === type && variable.name === name);
+    if (!existing) {
+      vm.editingTarget.createVariable(id, name, type, name.startsWith("☁ "));
+      variables.push({ name, type, id });
+    } else if (existing.id !== id) {
+      child.setAttribute("id", existing.id);
+    }
+  });
 };
 
 /**
@@ -361,29 +366,18 @@ export const pasteBatchedElements = (
   if (!group) window.Blockly.Events.setGroup(true);
   try {
     for (const copied of elements) {
-      const element = copied.element.cloneNode(true) as Element;
-      const x = Number(element.getAttribute("originalX")) + dx;
-      const y = Number(element.getAttribute("originalY")) + dy;
+      const xml = window.Blockly.Xml.textToDom(
+        `<xml xmlns="http://www.w3.org/1999/xhtml">${copied.element.outerHTML}</xml>`,
+      );
+      const element = xml.firstElementChild;
+      const x = Number(copied.element.getAttribute("originalX")) + dx;
+      const y = Number(copied.element.getAttribute("originalY")) + dy;
       const isFrame = element.tagName.toLowerCase() === "custom-frame";
       element.setAttribute("x", String(isFrame || rtlWidth === null ? x : rtlWidth - x));
       element.setAttribute("y", String(y));
-
-      resolveVariableSharingConflicts(element, workspace, vm);
-      // Scratch-specific: Give shadow dom new IDs to prevent duplicating on paste
-      changeObscuredShadowIds(element);
-      const xml = `<xml xmlns="http://www.w3.org/1999/xhtml">${element.outerHTML}</xml>`;
-      const xmlDOM = window.Blockly.Xml.textToDom(xml);
-      const mutations = xmlDOM.getElementsByTagName("mutation");
-      for (let index = 0; index < mutations.length; index++) {
-        const mutation = mutations[index];
-        const blockInfo = mutation.getAttribute("blockinfo");
-        if (blockInfo) {
-          mutation.removeAttribute("blockinfo");
-          mutation.setAttribute("blockInfo", blockInfo);
-        }
-      }
-      if (isFrame) prepareFrameForWorkspace(xmlDOM, xmlDOM.firstElementChild, dx, dy, rtlWidth);
-      window.Blockly.Xml.domToWorkspace(xmlDOM, workspace);
+      prepareBatchedCopy(element, workspace, vm);
+      if (isFrame) prepareFrameForWorkspace(xml, element, dx, dy, rtlWidth);
+      window.Blockly.Xml.domToWorkspace(xml, workspace);
     }
   } finally {
     if (!group) window.Blockly.Events.setGroup(false);
